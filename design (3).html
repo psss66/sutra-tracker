@@ -1,0 +1,1846 @@
+<!DOCTYPE html><html lang="zh-TW" data-lvt-canonical="1"><!--
+Canvas: 手機網頁，單欄，max-width 430px，背景 #F5F1E8，可垂直滾動，底部固定 tab bar
+Design given: 現代簡約卡片式修持記錄 App，青綠主色 #0D7377，五頁 tab 導航
+Asset map: 無外部圖片，圖表以純 CSS/SVG 實現（環形圖、進度條、柱狀圖、月曆）
+Palette:
+  --bg #F5F1E8 (given)
+  --card #FFFFFF (given)
+  --fg #2C2C2C (given)
+  --fg-sec #6B6B6B (given)
+  --fg-aux #9E9E9E (given)
+  --primary #0D7377 (given)
+  --primary-light #E6F4F4 (given)
+  --success #2E8B8B (given)
+  --error #C45B4A (given)
+  --progress-bg #E8E8E8 (given)
+  --border #E0DDD4 (chosen)
+  --tab-bg #FFFFFF (chosen)
+  --cal-full #5D3A8C (given v3, 月曆全達標深紫)
+  --cal-partial #F4C430 (given v3, 月曆部分達標黃)
+Typography: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif (given)
+Content map:
+  四部經名稱與每日目標 → SUTRAS 常數陣列（v3: 太上老君清靜經）
+  超度換算規則 → REDEMPTION 常數陣列
+  經典語句庫 → QUOTES 陣列（道德經/大學/論語，依日期輪播）
+  底部 tab 標籤 → tab bar 五項
+  頁面標題 → 各頁 h1
+  按鈕文案 → 各頁按鈕
+  狀態標籤 → getStatusLabel()
+  成功文案 → 儲存成功畫面
+  歷史紀錄 → 總結頁底部，按月聚合所有 localStorage 資料
+Assumptions:
+  - 問候語已移除（v2）；今日頁頂部為日期大字
+  - 月曆全達標深紫 #5D3A8C，部分達標黃 #F4C430（v3）
+  - 記錄頁頂部加日期選擇器，可編輯過去任意日期（v3）
+  - 月曆明細卡片加「編輯此日」按鈕（v3）
+  - 總結頁加超度估算區塊（v3）
+  - 今日頁與總結頁底部顯示每日輪播語錄（v3）
+  - 語錄依 dayOfYear % quotes.length 輪播
+  - 資料遷移：init() 時自動將舊 key「太上老君說常清靜經」轉移至新 key
+  - localStorage 使用前做 isStorageAvailable() 安全檢測
+Changes v3:
+  1. 經名更新 + 舊資料自動遷移
+  2. 月曆顏色：全達標深紫、部分達標黃
+  3. 記錄頁日期選擇器 + 月曆「編輯此日」按鈕
+  4. 總結頁超度估算區塊
+  5. 每日輪播經典鼓勵語
+  6. 今日頁底部語錄
+QA risks:
+  - 長經名在小螢幕可能換行 → font-size 14px 輔助
+  - 環形 SVG 在舊 Safari 需 stroke-dasharray 正確計算
+  - 月曆 7 欄 grid 在 320px 最小寬度需驗證
+  - date input 在 iOS Safari 顯示為原生日期選擇器，樣式有限
+--><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>修持記錄</title>
+<style>
+/* ===== CSS Variables ===== */
+:root {
+  --bg: #F5F1E8;
+  --card: #FFFFFF;
+  --fg: #2C2C2C;
+  --fg-sec: #6B6B6B;
+  --fg-aux: #9E9E9E;
+  --primary: #0D7377;
+  --primary-light: #E6F4F4;
+  --success: #2E8B8B;
+  --error: #C45B4A;
+  --progress-bg: #E8E8E8;
+  --border: #E0DDD4;
+  --tab-bg: #FFFFFF;
+  --radius-card: 12px;
+  --radius-btn: 10px;
+  --pad-card: 16px;
+  --gap-section: 24px;
+  --tab-h: 56px;
+}
+
+/* ===== Reset & Base ===== */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { font-size: 16px; -webkit-text-size-adjust: 100%; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+  min-height: 100vh;
+  display: flex;
+  justify-content: center;
+}
+#app {
+  width: 100%;
+  max-width: 430px;
+  min-height: 100vh;
+  position: relative;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+}
+
+/* ===== Scrollable Content ===== */
+#content-area {
+  flex: 1;
+  overflow-y: auto;
+  padding-bottom: calc(var(--tab-h) + env(safe-area-inset-bottom) + 16px);
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ===== Pages ===== */
+.page { display: none; padding: 0 16px; padding-top: 16px; }
+.page.active { display: block; }
+
+/* ===== Tab Bar ===== */
+#tab-bar {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: 430px;
+  height: calc(var(--tab-h) + env(safe-area-inset-bottom));
+  background: var(--tab-bg);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: flex-start;
+  padding-top: 4px;
+  padding-bottom: env(safe-area-inset-bottom);
+  z-index: 100;
+  box-shadow: 0 -2px 12px rgba(0,0,0,0.06);
+}
+.tab-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 44px;
+  cursor: pointer;
+  padding: 4px 0;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 0.2s;
+  color: var(--fg-aux);
+}
+.tab-item.active { color: var(--primary); }
+.tab-icon { width: 22px; height: 22px; }
+.tab-label { font-size: 11px; font-weight: 500; line-height: 1; }
+
+/* ===== Cards ===== */
+.card {
+  background: var(--card);
+  border-radius: var(--radius-card);
+  padding: var(--pad-card);
+  margin-bottom: 12px;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+}
+
+/* ===== Typography ===== */
+.page-title { font-size: 28px; font-weight: 700; line-height: 1.2; color: var(--fg); }
+.section-title { font-size: 18px; font-weight: 600; line-height: 1.3; color: var(--fg); margin-bottom: 12px; }
+.body-text { font-size: 16px; font-weight: 400; line-height: 1.5; }
+.aux-text { font-size: 14px; font-weight: 400; line-height: 1.4; color: var(--fg-sec); }
+.num-display { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+/* ===== Status Badges ===== */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.badge-none { background: #F0F0F0; color: var(--fg-aux); }
+.badge-done { background: var(--primary-light); color: var(--success); }
+.badge-over { background: #E8F5E9; color: #1B7A3E; }
+
+/* ===== Progress Bar ===== */
+.progress-bar-wrap {
+  background: var(--progress-bg);
+  border-radius: 4px;
+  height: 8px;
+  overflow: hidden;
+}
+.progress-bar-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--primary);
+  transition: width 0.4s ease;
+}
+
+/* ===== Buttons ===== */
+.btn-primary {
+  width: 100%;
+  height: 48px;
+  background: var(--primary);
+  color: #fff;
+  border: none;
+  border-radius: var(--radius-btn);
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  -webkit-tap-highlight-color: transparent;
+  transition: opacity 0.15s;
+}
+.btn-primary:active { opacity: 0.85; }
+.btn-secondary {
+  width: 100%;
+  height: 48px;
+  background: var(--primary-light);
+  color: var(--primary);
+  border: none;
+  border-radius: var(--radius-btn);
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-tap-highlight-color: transparent;
+  transition: opacity 0.15s;
+}
+.btn-secondary:active { opacity: 0.85; }
+
+/* ===== Stepper ===== */
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  background: var(--bg);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.stepper-btn {
+  width: 44px;
+  height: 44px;
+  border: none;
+  background: transparent;
+  font-size: 20px;
+  font-weight: 400;
+  color: var(--primary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-tap-highlight-color: transparent;
+  flex-shrink: 0;
+}
+.stepper-input {
+  width: 60px;
+  height: 44px;
+  border: none;
+  background: transparent;
+  text-align: center;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  -moz-appearance: textfield;
+}
+.stepper-input::-webkit-outer-spin-button,
+.stepper-input::-webkit-inner-spin-button { -webkit-appearance: none; }
+
+/* ===== Ring Chart ===== */
+.ring-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.ring-svg { overflow: visible; }
+
+/* ===== Month Switcher ===== */
+.month-switcher {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.month-nav-btn {
+  width: 44px;
+  height: 44px;
+  border: none;
+  background: var(--card);
+  border-radius: 8px;
+  font-size: 18px;
+  color: var(--primary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-tap-highlight-color: transparent;
+}
+.month-label { font-size: 18px; font-weight: 600; color: var(--fg); }
+
+/* ===== Calendar ===== */
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+.cal-header-cell {
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-aux);
+  padding: 6px 0;
+}
+.cal-cell {
+  display: -webkit-box;
+  display: -ms-flexbox;
+  display: flex;
+  -webkit-box-orient: vertical;
+  -webkit-box-direction: normal;
+  -ms-flex-direction: column;
+  flex-direction: column;
+  -webkit-box-align: center;
+  -ms-flex-align: center;
+  align-items: center;
+  -webkit-box-pack: center;
+  -ms-flex-pack: center;
+  justify-content: center;
+  gap: 2px;
+  border-radius: 8px;
+  cursor: pointer;
+  min-height: 44px;
+  position: relative;
+  -webkit-tap-highlight-color: transparent;
+  /* aspect-ratio fallback for older browsers */
+  width: calc((100% - 12px) / 7);
+  aspect-ratio: 1;
+}
+.cal-cell:active { background: var(--primary-light); }
+.cal-cell.today .cal-date-num {
+  background: var(--primary);
+  color: #fff;
+  border-radius: 50%;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.cal-cell.selected { background: var(--primary-light); }
+.cal-date-num { font-size: 14px; font-weight: 500; color: var(--fg); line-height: 1; }
+.cal-cell.other-month .cal-date-num { color: var(--fg-aux); }
+/* cal-dot styles moved to v3 section above */
+
+/* ===== Detail Card ===== */
+.detail-card {
+  background: var(--primary-light);
+  border-radius: var(--radius-card);
+  padding: var(--pad-card);
+  margin-top: 12px;
+}
+
+/* ===== Bar Chart ===== */
+.bar-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 80px;
+  padding: 0 4px;
+}
+.bar-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+  justify-content: flex-end;
+}
+.bar-fill {
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+  background: var(--primary);
+  min-height: 2px;
+  transition: height 0.3s ease;
+}
+.bar-fill.goal-met { background: var(--success); }
+.bar-label { font-size: 9px; color: var(--fg-aux); }
+
+/* ===== Stats Grid ===== */
+.stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.stat-card {
+  background: var(--card);
+  border-radius: var(--radius-card);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.stat-num { font-size: 32px; font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums; line-height: 1; }
+.stat-label { font-size: 13px; color: var(--fg-sec); }
+
+/* ===== Empty State ===== */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 48px 24px;
+  text-align: center;
+}
+.empty-icon { font-size: 48px; }
+
+/* ===== Success State ===== */
+.success-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 32px 0;
+  text-align: center;
+}
+.success-icon {
+  width: 72px;
+  height: 72px;
+  background: var(--primary-light);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ===== Sutra Row ===== */
+.sutra-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.sutra-row:last-child { border-bottom: none; }
+.sutra-name { font-size: 15px; font-weight: 500; color: var(--fg); flex: 1; min-width: 0; padding-right: 8px; }
+.sutra-count { font-size: 14px; color: var(--fg-sec); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ===== Progress List Item ===== */
+.progress-item {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+.progress-item:last-child { border-bottom: none; }
+.progress-item-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.progress-item-name { font-size: 15px; font-weight: 600; color: var(--fg); }
+.progress-item-pct { font-size: 14px; font-weight: 600; color: var(--primary); font-variant-numeric: tabular-nums; }
+.progress-item-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.progress-detail {
+  display: none;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.progress-detail.open { display: block; }
+
+/* ===== Date Header (greeting removed v2) ===== */
+.date-header {
+  margin-bottom: 20px;
+}
+.date-header-main { font-size: 22px; font-weight: 700; color: var(--fg); line-height: 1.3; }
+.date-header-sub { font-size: 14px; color: var(--fg-sec); margin-top: 2px; }
+
+/* ===== Calendar dot colors v3 ===== */
+.cal-dot { width: 6px; height: 6px; border-radius: 50%; background: #5D3A8C; }
+.cal-dot.partial { background: #F4C430; }
+
+/* ===== Quote Block ===== */
+.quote-block {
+  background: var(--card);
+  border-radius: var(--radius-card);
+  padding: 16px;
+  margin-bottom: 12px;
+  border-left: 4px solid var(--primary);
+  box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+}
+.quote-text {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--fg);
+  line-height: 1.7;
+  font-style: italic;
+}
+.quote-source {
+  font-size: 12px;
+  color: var(--fg-aux);
+  margin-top: 6px;
+  text-align: right;
+}
+
+/* ===== Date Picker ===== */
+.date-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  background: var(--card);
+  border-radius: var(--radius-card);
+  padding: 12px 16px;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+}
+.date-picker-label { font-size: 14px; color: var(--fg-sec); white-space: nowrap; }
+#record-date-picker {
+  flex: 1;
+  height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 10px;
+  font-size: 15px;
+  color: var(--fg);
+  background: var(--bg);
+  font-family: inherit;
+  -webkit-appearance: none;
+}
+
+/* ===== Redemption Section (v5 table) ===== */
+.redemption-section { margin-top: 8px; margin-bottom: 8px; }
+.redemption-card {
+  background: var(--card);
+  border-radius: var(--radius-card);
+  padding: var(--pad-card);
+  margin-bottom: 10px;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+  overflow: hidden;
+}
+.redemption-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--fg);
+  margin-bottom: 12px;
+  line-height: 1.3;
+}
+.redemption-sub-text {
+  text-align: center;
+  font-size: 12px;
+  color: var(--fg-aux);
+  margin-bottom: 10px;
+}
+/* Table */
+.redemption-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.redemption-table th {
+  background: #0D7377;
+  color: #fff;
+  font-weight: 600;
+  padding: 9px 8px;
+  text-align: center;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+}
+.redemption-table th:first-child { text-align: left; padding-left: 12px; }
+.redemption-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+  text-align: center;
+  vertical-align: middle;
+}
+.redemption-table td:first-child {
+  text-align: left;
+  padding-left: 12px;
+  font-size: 13px;
+  color: var(--fg);
+  line-height: 1.4;
+}
+.redemption-table td.num-cell {
+  font-size: 18px;
+  font-weight: 700;
+  color: #5D3A8C;
+  font-variant-numeric: tabular-nums;
+}
+.redemption-table tr:last-child td { border-bottom: none; }
+/* Total row */
+.redemption-table tr.total-row td {
+  background: #F3EEF9;
+  font-weight: 700;
+  border-top: 2px solid #5D3A8C;
+  border-bottom: none;
+}
+.redemption-table tr.total-row td:first-child {
+  color: #5D3A8C;
+  font-size: 14px;
+}
+.redemption-table tr.total-row td.num-cell {
+  font-size: 20px;
+  color: #5D3A8C;
+}
+.redemption-history-text {
+  text-align: center;
+  font-size: 12px;
+  color: var(--fg-aux);
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+
+/* ===== Encourage (kept for structure, content replaced by quote) ===== */
+.encourage-text {
+  text-align: center;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--primary);
+  padding: 20px 0 8px;
+  letter-spacing: 0.05em;
+}
+
+/* ===== Input Card ===== */
+.input-card {
+  background: var(--card);
+  border-radius: var(--radius-card);
+  padding: var(--pad-card);
+  margin-bottom: 12px;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+}
+.input-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  gap: 8px;
+}
+.input-card-name { font-size: 16px; font-weight: 600; color: var(--fg); flex: 1; }
+.input-card-goal { font-size: 13px; color: var(--fg-sec); white-space: nowrap; }
+.input-card-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* ===== Divider ===== */
+.divider { height: 1px; background: var(--border); margin: 8px 0; }
+
+/* ===== Fade transition ===== */
+.page { animation: none; }
+.page.active { animation: fadeIn 0.2s ease; }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+/* ===== Toast ===== */
+#toast {
+  position: fixed;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-20px);
+  background: var(--fg);
+  color: #fff;
+  padding: 10px 20px;
+  border-radius: 20px;
+  font-size: 14px;
+  font-weight: 500;
+  opacity: 0;
+  transition: all 0.3s ease;
+  z-index: 200;
+  pointer-events: none;
+  white-space: nowrap;
+}
+#toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* ===== Scrollbar hide ===== */
+#content-area::-webkit-scrollbar { display: none; }
+#content-area { scrollbar-width: none; }
+
+/* ===== History Section ===== */
+.history-section { margin-top: 8px; margin-bottom: 8px; }
+.history-section-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--fg);
+  margin-bottom: 12px;
+  line-height: 1.3;
+}
+.history-month-card {
+  background: var(--card);
+  border-radius: var(--radius-card);
+  padding: var(--pad-card);
+  margin-bottom: 10px;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+}
+.history-month-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--primary);
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.history-sutra-row {
+  display: -webkit-box;
+  display: -ms-flexbox;
+  display: flex;
+  -webkit-box-pack: justify;
+  -ms-flex-pack: justify;
+  justify-content: space-between;
+  -webkit-box-align: center;
+  -ms-flex-align: center;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.history-sutra-row:last-child { border-bottom: none; }
+.history-sutra-name { font-size: 14px; color: var(--fg); -webkit-box-flex: 1; -ms-flex: 1; flex: 1; padding-right: 8px; }
+.history-sutra-count { font-size: 14px; font-weight: 600; color: var(--fg-sec); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.history-empty {
+  text-align: center;
+  padding: 32px 16px;
+  color: var(--fg-aux);
+  font-size: 14px;
+}
+</style>
+</head>
+<body>
+<div id="app" data-lvt-eid="c45b249f11">
+  <div id="content-area" data-lvt-eid="0ff08aad9e">
+
+    <!-- ===== PAGE: 今日 ===== -->
+    <div class="page active" id="page-home" data-lvt-eid="623a8df6d8">
+      <div class="date-header">
+        <div class="date-header-main" id="today-date-main"></div>
+        <div class="date-header-sub" id="today-date-display"></div>
+      </div>
+
+      <!-- Ring Chart Card -->
+      <div class="card" style="text-align:center; padding: 24px 16px;" data-lvt-eid="8d4003b336">
+        <div class="section-title" style="text-align:left; margin-bottom:20px" data-lvt-eid="d3896a1558">今日修持</div>
+        <div class="ring-wrap" data-lvt-eid="330b79d735">
+          <svg class="ring-svg" width="160" height="160" viewBox="0 0 160 160" id="home-ring-svg" data-lvt-eid="0339c9bbe5">
+            <circle cx="80" cy="80" r="65" fill="none" stroke="var(--progress-bg)" stroke-width="10" data-lvt-eid="5685e9c8d0"></circle>
+            <circle cx="80" cy="80" r="65" fill="none" stroke="var(--primary)" stroke-width="10" stroke-linecap="round" stroke-dasharray="408.41" stroke-dashoffset="408.41" transform="rotate(-90 80 80)" id="home-ring-fill" data-lvt-eid="01f15659f7"></circle>
+            <text x="80" y="74" text-anchor="middle" font-size="32" font-weight="700" fill="var(--fg)" font-family="-apple-system,sans-serif" id="home-ring-pct" data-lvt-eid="d39d0d3884">0%</text>
+            <text x="80" y="96" text-anchor="middle" font-size="13" fill="var(--fg-sec)" font-family="-apple-system,sans-serif" data-lvt-eid="ca00c51fc4">整體完成率</text>
+          </svg>
+        </div>
+        <div style="margin-top:16px; display:flex; justify-content:center; gap:32px;" data-lvt-eid="c4e95472d0">
+          <div style="text-align:center;" data-lvt-eid="e91a2bb641">
+            <div class="num-display" style="font-size:28px; color:var(--primary)" id="home-total-count" data-lvt-eid="6a759adcf8">0</div>
+            <div class="aux-text" data-lvt-eid="7fe460f9d6">今日總次數</div>
+          </div>
+          <div style="text-align:center;" data-lvt-eid="401bb3973b">
+            <div class="num-display" style="font-size:28px; color:var(--fg)" id="home-done-count" data-lvt-eid="38da92192c">0/4</div>
+            <div class="aux-text" data-lvt-eid="9bffee8cd2">達標部數</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sutra Summary -->
+      <div class="card" data-lvt-eid="08ac8286e9">
+        <div class="section-title" data-lvt-eid="47ab07ef07">各經今日狀態</div>
+        <div id="home-sutra-list" data-lvt-eid="14ff631ab1"></div>
+      </div>
+
+      <!-- Daily Quote -->
+      <!-- (removed from home page per v5 brief) -->
+
+      <!-- CTA -->
+      <div style="margin-top:8px; margin-bottom:8px;" data-lvt-eid="ad0a0ffb79">
+        <button class="btn-primary" onclick="switchTab('record')" data-lvt-eid="01bf0e08b4">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" data-lvt-eid="a90a6d1cc8"><path d="M12 5v14M5 12h14" data-lvt-eid="8200ba8402"></path></svg>
+          開始記錄
+        </button>
+      </div>
+    </div>
+
+    <!-- ===== PAGE: 記錄 ===== -->
+    <div class="page" id="page-record" data-lvt-eid="b65b9b496e">
+      <div style="margin-bottom:16px" data-lvt-eid="aee2e511e4">
+        <div class="page-title" data-lvt-eid="e1826ff7b9">記錄修持</div>
+      </div>
+      <!-- Date Picker -->
+      <div class="date-picker-row">
+        <span class="date-picker-label">選擇日期</span>
+        <input type="date" id="record-date-picker" onchange="onRecordDateChange()">
+      </div>
+      <div class="aux-text" id="record-date-display" style="margin-bottom:12px;padding:0 4px;"></div>
+
+      <!-- Input Cards -->
+      <div id="record-inputs" data-lvt-eid="43093d1f0e"></div>
+
+      <!-- Save Button -->
+      <div style="margin-top:8px; margin-bottom:8px;" id="record-save-area" data-lvt-eid="1a885fff20">
+        <button class="btn-primary" onclick="saveRecord()" data-lvt-eid="04880de05b">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" data-lvt-eid="94aeea4d38"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z" data-lvt-eid="7bf15c7c72"></path><polyline points="17 21 17 13 7 13 7 21" data-lvt-eid="5c02915f7d"></polyline><polyline points="7 3 7 8 15 8" data-lvt-eid="ef0ab17da0"></polyline></svg>
+          儲存記錄
+        </button>
+      </div>
+
+      <!-- Success State (hidden by default) -->
+      <div id="record-success" style="display:none;" data-lvt-eid="dd1e75cfc5">
+        <div class="success-state" data-lvt-eid="6a72f9d7bf">
+          <div class="success-icon" data-lvt-eid="ef19583eb4">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" data-lvt-eid="d09223b95f"><polyline points="20 6 9 17 4 12" data-lvt-eid="62476b0664"></polyline></svg>
+          </div>
+          <div style="font-size:20px; font-weight:700; color:var(--fg)" data-lvt-eid="63984fca4d">記錄已儲存</div>
+          <div class="aux-text" data-lvt-eid="ffcc9bff9a">修持功德，日積月累</div>
+        </div>
+        <div class="card" id="record-success-summary" data-lvt-eid="aa03799411"></div>
+        <div style="margin-top:12px;" data-lvt-eid="b81459289c">
+          <button class="btn-secondary" onclick="switchTab('home')" data-lvt-eid="fd4adcd3e6">返回首頁</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== PAGE: 進度 ===== -->
+    <div class="page" id="page-progress" data-lvt-eid="354b1baeee">
+      <div style="margin-bottom:20px" data-lvt-eid="4519130901">
+        <div class="page-title" data-lvt-eid="50bc1b0859">各經進度</div>
+        <div class="aux-text" id="progress-month-label" style="margin-top:4px" data-lvt-eid="407ddbbe24"></div>
+      </div>
+      <div class="card" id="progress-list" data-lvt-eid="86da463ee9"></div>
+    </div>
+
+    <!-- ===== PAGE: 月曆 ===== -->
+    <div class="page" id="page-calendar" data-lvt-eid="3b7d0611c9">
+      <div style="margin-bottom:16px" data-lvt-eid="2d5f557c84">
+        <div class="page-title" data-lvt-eid="5661e6c0c2">修持月曆</div>
+      </div>
+      <div class="month-switcher" data-lvt-eid="17e04485e6">
+        <button class="month-nav-btn" onclick="calPrevMonth()" data-lvt-eid="d098e5f8d9">‹</button>
+        <span class="month-label" id="cal-month-label" data-lvt-eid="dab098244a"></span>
+        <button class="month-nav-btn" onclick="calNextMonth()" data-lvt-eid="8e24f42d4e">›</button>
+      </div>
+      <div class="card" style="padding:12px 8px;" data-lvt-eid="e9199372a9">
+        <div class="cal-grid" id="cal-header" data-lvt-eid="c44722dd82"></div>
+        <div class="cal-grid" id="cal-body" data-lvt-eid="915b6f23aa"></div>
+      </div>
+      <!-- Legend -->
+      <div style="display:flex; gap:16px; padding:8px 4px; align-items:center;" data-lvt-eid="5e750cef87">
+        <div style="display:flex;align-items:center;gap:6px;"><div style="width:10px;height:10px;border-radius:50%;background:#5D3A8C"></div><span class="aux-text">全部達標</span></div>
+        <div style="display:flex;align-items:center;gap:6px;"><div style="width:10px;height:10px;border-radius:50%;background:#F4C430"></div><span class="aux-text">部分達標</span></div>
+        <div style="display:flex;align-items:center;gap:6px;"><div style="width:10px;height:10px;border-radius:50%;background:var(--progress-bg)"></div><span class="aux-text">未記錄</span></div>
+      </div>
+      <!-- Day Detail -->
+      <div id="cal-detail" style="display:none;" data-lvt-eid="ed34b19cc2">
+        <div class="detail-card" data-lvt-eid="6a40ed3dfe">
+          <div class="section-title" id="cal-detail-date" style="margin-bottom:12px" data-lvt-eid="47dadc7dad"></div>
+          <div id="cal-detail-content" data-lvt-eid="f173b8a86b"></div>
+          <div style="margin-top:12px;">
+            <button class="btn-secondary" id="cal-edit-btn" onclick="editCalDate()" style="height:44px;font-size:14px;">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              編輯此日
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== PAGE: 總結 ===== -->
+    <div class="page" id="page-summary" data-lvt-eid="346fa12766">
+      <div style="margin-bottom:16px" data-lvt-eid="fb5cdf4732">
+        <div class="page-title" data-lvt-eid="9dd73e2ecc">本月總結</div>
+      </div>
+      <div class="month-switcher" data-lvt-eid="7a9690010d">
+        <button class="month-nav-btn" onclick="sumPrevMonth()" data-lvt-eid="3901e5d142">‹</button>
+        <span class="month-label" id="sum-month-label" data-lvt-eid="50bd72af6c"></span>
+        <button class="month-nav-btn" onclick="sumNextMonth()" data-lvt-eid="0e60bbbfab">›</button>
+      </div>
+
+      <!-- Big Number + Ring -->
+      <div class="card" style="text-align:center; padding:24px 16px;" data-lvt-eid="b4ef8fdb01">
+        <div class="aux-text" style="margin-bottom:8px" data-lvt-eid="0332f8f5de">本月總誦經次數</div>
+        <div class="num-display" style="font-size:48px; color:var(--primary); line-height:1" id="sum-total" data-lvt-eid="5ebdca0aac">0</div>
+        <div class="aux-text" style="margin-top:4px" id="sum-total-goal" data-lvt-eid="54631579c6"></div>
+        <div style="margin-top:20px; display:flex; justify-content:center;" data-lvt-eid="7f67c4e0f1">
+          <svg width="140" height="140" viewBox="0 0 140 140" id="sum-ring-svg" data-lvt-eid="818f878c86">
+            <circle cx="70" cy="70" r="55" fill="none" stroke="var(--progress-bg)" stroke-width="10" data-lvt-eid="2744bdb951"></circle>
+            <circle cx="70" cy="70" r="55" fill="none" stroke="var(--primary)" stroke-width="10" stroke-linecap="round" stroke-dasharray="345.58" stroke-dashoffset="345.58" transform="rotate(-90 70 70)" id="sum-ring-fill" data-lvt-eid="9e19d20841"></circle>
+            <text x="70" y="65" text-anchor="middle" font-size="26" font-weight="700" fill="var(--fg)" font-family="-apple-system,sans-serif" id="sum-ring-pct" data-lvt-eid="0c35e8513e">0%</text>
+            <text x="70" y="84" text-anchor="middle" font-size="12" fill="var(--fg-sec)" font-family="-apple-system,sans-serif" data-lvt-eid="5e2c80a12a">本月完成率</text>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Stats Grid -->
+      <div class="stats-grid" id="sum-stats-grid" data-lvt-eid="2031dd55f7">
+        <div class="stat-card" data-lvt-eid="9e2b19fe36">
+          <div class="stat-num" id="sum-streak" data-lvt-eid="90167717e2">0</div>
+          <div class="stat-label" data-lvt-eid="5aa1eb4439">連續記錄天數</div>
+        </div>
+        <div class="stat-card" data-lvt-eid="55d77db12e">
+          <div class="stat-num" id="sum-goal-days" data-lvt-eid="df2b4eea0a">0</div>
+          <div class="stat-label" data-lvt-eid="b7495a5b08">達標天數</div>
+        </div>
+        <div class="stat-card" style="grid-column:1/-1;" data-lvt-eid="d7c509e5df">
+          <div style="font-size:14px; color:var(--fg-sec); margin-bottom:4px" data-lvt-eid="6b696c7536">最勤奮經文</div>
+          <div style="font-size:17px; font-weight:700; color:var(--primary)" id="sum-best-sutra" data-lvt-eid="3885482044">—</div>
+        </div>
+      </div>
+
+      <!-- Redemption Section -->
+      <div class="redemption-section" id="redemption-section"></div>
+
+      <!-- Daily Quote Summary -->
+      <div id="sum-quote-block" class="quote-block"></div>
+
+      <!-- History Section -->
+      <div class="history-section" id="history-section">
+        <div class="history-section-title">歷史紀錄</div>
+        <div id="history-list"></div>
+      </div>
+    </div>
+
+  </div><!-- end content-area -->
+
+  <!-- ===== TAB BAR ===== -->
+  <div id="tab-bar" data-lvt-eid="53f044e76a">
+    <div class="tab-item active" data-tab="home" onclick="switchTab('home')" data-lvt-eid="5e219fcc41">
+      <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lvt-eid="dd9fd9a574">
+        <path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z" data-lvt-eid="5e4e9efd37"></path><polyline points="9 22 9 12 15 12 15 22" data-lvt-eid="016b0717d9"></polyline>
+      </svg>
+      <span class="tab-label" data-lvt-eid="97ae020379">今日</span>
+    </div>
+    <div class="tab-item" data-tab="record" onclick="switchTab('record')" data-lvt-eid="789d25bee9">
+      <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lvt-eid="a6e5f4f514">
+        <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" data-lvt-eid="5e02caa8bb"></path><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z" data-lvt-eid="2362e078d7"></path>
+      </svg>
+      <span class="tab-label" data-lvt-eid="cc339ca7fd">記錄</span>
+    </div>
+    <div class="tab-item" data-tab="progress" onclick="switchTab('progress')" data-lvt-eid="b946edb148">
+      <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lvt-eid="b3f3d00c6f">
+        <line x1="18" y1="20" x2="18" y2="10" data-lvt-eid="694c9a8e6a"></line><line x1="12" y1="20" x2="12" y2="4" data-lvt-eid="57da37e8f0"></line><line x1="6" y1="20" x2="6" y2="14" data-lvt-eid="f3dd6c6684"></line>
+      </svg>
+      <span class="tab-label" data-lvt-eid="590f1e8dc4">進度</span>
+    </div>
+    <div class="tab-item" data-tab="calendar" onclick="switchTab('calendar')" data-lvt-eid="c718a1670d">
+      <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lvt-eid="1104b92b6c">
+        <rect x="3" y="4" width="18" height="18" rx="2" ry="2" data-lvt-eid="cde8640e90"></rect><line x1="16" y1="2" x2="16" y2="6" data-lvt-eid="9e520c97e1"></line><line x1="8" y1="2" x2="8" y2="6" data-lvt-eid="3f8d26a3a9"></line><line x1="3" y1="10" x2="21" y2="10" data-lvt-eid="dfa0ec4797"></line>
+      </svg>
+      <span class="tab-label" data-lvt-eid="574567c0dd">月曆</span>
+    </div>
+    <div class="tab-item" data-tab="summary" onclick="switchTab('summary')" data-lvt-eid="5c44fef178">
+      <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lvt-eid="25ce279e79">
+        <circle cx="12" cy="12" r="10" data-lvt-eid="bd1efd7462"></circle><polyline points="12 6 12 12 16 14" data-lvt-eid="c0acfdb38b"></polyline>
+      </svg>
+      <span class="tab-label" data-lvt-eid="825409d51d">總結</span>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" data-lvt-eid="14256f94c7"></div>
+</div>
+
+<script>
+// ===== Constants =====
+const SUTRAS = [
+  { name: '鴻鈞始祖寶誥', goal: 10 },
+  { name: '太上老君清靜經', goal: 5 },
+  { name: '玄天上帝金科玉律真經', goal: 1 },
+  { name: '城隍明道經', goal: 1 }
+];
+const OLD_SUTRA_NAME = '太上老君說常清靜經'; // for data migration
+const NEW_SUTRA_NAME = '太上老君清靜經';
+const STORAGE_KEY = 'sutraTrackerData';
+const WEEK_DAYS = ['日','一','二','三','四','五','六'];
+
+// ===== Redemption Rules =====
+const REDEMPTION = [
+  { name: '鴻鈞始祖寶誥',       yuanqin: 12, zhuzhu: 16 },
+  { name: '太上老君清靜經',     yuanqin: 6,  zhuzhu: 8  },
+  { name: '玄天上帝金科玉律真經', yuanqin: 3,  zhuzhu: 4  },
+  { name: '城隍明道經',         yuanqin: 12, zhuzhu: 12 }
+];
+
+// ===== Classic Quotes (daily rotation) =====
+const QUOTES = [
+  { text: '道可道，非常道。', source: '《道德經》' },
+  { text: '上善若水，水善利萬物而不爭。', source: '《道德經》' },
+  { text: '知足常樂。', source: '《道德經》' },
+  { text: '千里之行，始於足下。', source: '《道德經》' },
+  { text: '大器晚成。', source: '《道德經》' },
+  { text: '大學之道，在明明德，在親民，在止於至善。', source: '《大學》' },
+  { text: '知止而後有定，定而後能靜，靜而後能安，安而後能慮，慮而後能得。', source: '《大學》' },
+  { text: '格物致知，誠意正心。', source: '《大學》' },
+  { text: '學而時習之，不亦說乎？', source: '《論語》' },
+  { text: '己所不欲，勿施於人。', source: '《論語》' },
+  { text: '溫故而知新，可以為師矣。', source: '《論語》' },
+  { text: '三人行，必有我師焉。', source: '《論語》' },
+  { text: '君子務本，本立而道生。', source: '《論語》' }
+];
+function getDailyQuote() {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), 0, 0);
+  const diff = now - start;
+  const oneDay = 1000 * 60 * 60 * 24;
+  const dayOfYear = Math.floor(diff / oneDay);
+  return QUOTES[dayOfYear % QUOTES.length];
+}
+function renderQuoteBlock(elId) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  const q = getDailyQuote();
+  el.innerHTML = '<div class="quote-text">「' + q.text + '」</div><div class="quote-source">— ' + q.source + '</div>';
+}
+
+// ===== State =====
+let currentTab = 'home';
+let calViewYear, calViewMonth;
+let sumViewYear, sumViewMonth;
+let recordInputValues = {};
+let recordSelectedDate = ''; // YYYY-MM-DD
+let calDetailDateKey = '';   // for edit button
+
+// ===== Storage Safety =====
+function isStorageAvailable() {
+  try {
+    var test = '__storage_test__';
+    localStorage.setItem(test, test);
+    localStorage.removeItem(test);
+    return true;
+  } catch(e) { return false; }
+}
+var _storageOk = isStorageAvailable();
+
+// ===== Data Layer =====
+function loadData() {
+  if (!_storageOk) return {};
+  try {
+    var raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch(e) { return {}; }
+}
+function saveData(data) {
+  if (!_storageOk) { showToast('此瀏覽器不支援本地儲存'); return; }
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  } catch(e) { showToast('儲存失敗，請檢查瀏覽器設定'); }
+}
+function getTodayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+function getDateKey(y, m, d) {
+  return `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+}
+function getDaysInMonth(y, m) {
+  return new Date(y, m, 0).getDate();
+}
+function getMonthGoal(y, m) {
+  const days = getDaysInMonth(y, m);
+  return SUTRAS.reduce((s, su) => s + su.goal * days, 0);
+}
+function getMonthActual(data, y, m) {
+  let total = 0;
+  const days = getDaysInMonth(y, m);
+  for (let d = 1; d <= days; d++) {
+    const key = getDateKey(y, m, d);
+    if (data[key]) {
+      SUTRAS.forEach(su => { total += (data[key][su.name] || 0); });
+    }
+  }
+  return total;
+}
+function getMonthSutraTotal(data, y, m, sutraName) {
+  let total = 0;
+  const days = getDaysInMonth(y, m);
+  for (let d = 1; d <= days; d++) {
+    const key = getDateKey(y, m, d);
+    if (data[key]) total += (data[key][sutraName] || 0);
+  }
+  return total;
+}
+function getDayStatus(data, dateKey) {
+  // returns: 'full' | 'partial' | 'none'
+  const rec = data[dateKey];
+  if (!rec) return 'none';
+  const hasAny = SUTRAS.some(su => (rec[su.name] || 0) > 0);
+  if (!hasAny) return 'none';
+  const allMet = SUTRAS.every(su => (rec[su.name] || 0) >= su.goal);
+  return allMet ? 'full' : 'partial';
+}
+function getStatusLabel(count, goal) {
+  if (count < goal) return { label: '未達標', cls: 'badge-none' };
+  if (count === goal) return { label: '已達標', cls: 'badge-done' };
+  return { label: '超額完成', cls: 'badge-over' };
+}
+function getStreak(data) {
+  const today = new Date();
+  let streak = 0;
+  for (let i = 0; i < 365; i++) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - i);
+    const key = getDateKey(d.getFullYear(), d.getMonth()+1, d.getDate());
+    const rec = data[key];
+    if (rec && SUTRAS.some(su => (rec[su.name] || 0) > 0)) {
+      streak++;
+    } else {
+      break;
+    }
+  }
+  return streak;
+}
+function getGoalDays(data, y, m) {
+  let count = 0;
+  const days = getDaysInMonth(y, m);
+  for (let d = 1; d <= days; d++) {
+    const key = getDateKey(y, m, d);
+    const rec = data[key];
+    if (rec && SUTRAS.every(su => (rec[su.name] || 0) >= su.goal)) count++;
+  }
+  return count;
+}
+function getBestSutra(data, y, m) {
+  let best = null, bestCount = -1;
+  SUTRAS.forEach(su => {
+    const total = getMonthSutraTotal(data, y, m, su.name);
+    if (total > bestCount) { bestCount = total; best = su.name; }
+  });
+  return bestCount > 0 ? best : '—';
+}
+
+// ===== Date Formatting =====
+function formatDate(d) {
+  var days = ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'];
+  return d.getFullYear() + '年' + (d.getMonth()+1) + '月' + d.getDate() + '日 ' + days[d.getDay()];
+}
+function formatDateShort(d) {
+  var days = ['日','一','二','三','四','五','六'];
+  return (d.getMonth()+1) + '月' + d.getDate() + '日（' + days[d.getDay()] + '）';
+}
+
+// ===== Ring Chart =====
+function setRing(fillEl, pctEl, pct, circumference) {
+  const offset = circumference * (1 - Math.min(pct, 1));
+  fillEl.setAttribute('stroke-dashoffset', offset.toFixed(2));
+  pctEl.textContent = Math.round(pct * 100) + '%';
+}
+
+// ===== Tab Switching =====
+function switchTab(tab) {
+  currentTab = tab;
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.tab-item').forEach(t => t.classList.remove('active'));
+  document.getElementById('page-' + (tab === 'home' ? 'home' : tab === 'record' ? 'record' : tab === 'progress' ? 'progress' : tab === 'calendar' ? 'calendar' : 'summary')).classList.add('active');
+  document.querySelector(`[data-tab="${tab}"]`).classList.add('active');
+  document.getElementById('content-area').scrollTop = 0;
+  renderPage(tab);
+}
+
+// ===== Render Dispatch =====
+function renderPage(tab) {
+  if (tab === 'home') renderHome();
+  else if (tab === 'record') renderRecord();
+  else if (tab === 'progress') renderProgress();
+  else if (tab === 'calendar') renderCalendar();
+  else if (tab === 'summary') renderSummary();
+}
+
+// ===== HOME PAGE =====
+function renderHome() {
+  const data = loadData();
+  const todayKey = getTodayKey();
+  const rec = data[todayKey] || {};
+  const today = new Date();
+
+  var mainEl = document.getElementById('today-date-main');
+  var subEl = document.getElementById('today-date-display');
+  var weekNames = ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'];
+  if (mainEl) mainEl.textContent = today.getFullYear() + '年' + (today.getMonth()+1) + '月' + today.getDate() + '日';
+  if (subEl) subEl.textContent = weekNames[today.getDay()];
+
+  renderQuoteBlock('sum-quote-block');
+  // home-quote-block removed in v5
+
+  // Ring
+  let doneCount = 0;
+  let totalCount = 0;
+  SUTRAS.forEach(su => {
+    const c = rec[su.name] || 0;
+    totalCount += c;
+    if (c >= su.goal) doneCount++;
+  });
+  const pct = doneCount / SUTRAS.length;
+  setRing(
+    document.getElementById('home-ring-fill'),
+    document.getElementById('home-ring-pct'),
+    pct, 408.41
+  );
+  document.getElementById('home-total-count').textContent = totalCount;
+  document.getElementById('home-done-count').textContent = doneCount + '/4';
+
+  // Sutra list
+  const list = document.getElementById('home-sutra-list');
+  list.innerHTML = '';
+  SUTRAS.forEach(su => {
+    const c = rec[su.name] || 0;
+    const st = getStatusLabel(c, su.goal);
+    const row = document.createElement('div');
+    row.className = 'sutra-row';
+    row.innerHTML = `
+      <div class="sutra-name">${su.name}</div>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+        <span class="sutra-count num-display">${c}/${su.goal}</span>
+        <span class="badge ${st.cls}">${st.label}</span>
+      </div>`;
+    list.appendChild(row);
+  });
+}
+
+// ===== RECORD PAGE =====
+function renderRecord(targetDate) {
+  // targetDate: YYYY-MM-DD string, defaults to today
+  if (targetDate) {
+    recordSelectedDate = targetDate;
+  } else if (!recordSelectedDate) {
+    recordSelectedDate = getTodayKey();
+  }
+
+  // Set date picker value
+  const picker = document.getElementById('record-date-picker');
+  if (picker) picker.value = recordSelectedDate;
+
+  const data = loadData();
+  const rec = data[recordSelectedDate] || {};
+
+  // Always reload from saved data for the selected date
+  SUTRAS.forEach(su => {
+    recordInputValues[su.name] = rec[su.name] !== undefined ? rec[su.name] : 0;
+  });
+
+  document.getElementById('record-success').style.display = 'none';
+  document.getElementById('record-save-area').style.display = 'block';
+
+  // Show date label
+  const parts = recordSelectedDate.split('-');
+  const dy = parseInt(parts[0]), dm = parseInt(parts[1]), dd = parseInt(parts[2]);
+  const dow = new Date(dy, dm-1, dd).getDay();
+  const wnames = ['日','一','二','三','四','五','六'];
+  const isToday = recordSelectedDate === getTodayKey();
+  const dateLabel = dy + '年' + dm + '月' + dd + '日（星期' + wnames[dow] + '）' + (isToday ? ' 今日' : '');
+  const dispEl = document.getElementById('record-date-display');
+  if (dispEl) dispEl.textContent = dateLabel;
+
+  const container = document.getElementById('record-inputs');
+  container.innerHTML = '';
+  SUTRAS.forEach(su => {
+    const val = recordInputValues[su.name];
+    const st = getStatusLabel(val, su.goal);
+    const card = document.createElement('div');
+    card.className = 'input-card';
+    card.innerHTML = `
+      <div class="input-card-header">
+        <div class="input-card-name">${su.name}</div>
+        <div class="input-card-goal">目標 ${su.goal} 遍</div>
+      </div>
+      <div class="input-card-body">
+        <div class="stepper">
+          <button class="stepper-btn" onclick="stepChange('${su.name}', -1)">−</button>
+          <input class="stepper-input" type="number" min="0" value="${val}" id="input-${su.name}" onchange="inputChange('${su.name}', this.value)">
+          <button class="stepper-btn" onclick="stepChange('${su.name}', 1)">＋</button>
+        </div>
+        <span class="badge ${st.cls}" id="badge-${su.name}">${st.label}</span>
+      </div>`;
+    container.appendChild(card);
+  });
+}
+
+function onRecordDateChange() {
+  const picker = document.getElementById('record-date-picker');
+  if (picker && picker.value) {
+    recordSelectedDate = picker.value;
+    renderRecord(recordSelectedDate);
+  }
+}
+
+function stepChange(name, delta) {
+  const cur = recordInputValues[name] || 0;
+  const newVal = Math.max(0, cur + delta);
+  recordInputValues[name] = newVal;
+  const input = document.getElementById('input-' + name);
+  if (input) input.value = newVal;
+  updateBadge(name, newVal);
+}
+function inputChange(name, val) {
+  const v = Math.max(0, parseInt(val) || 0);
+  recordInputValues[name] = v;
+  updateBadge(name, v);
+}
+function updateBadge(name, val) {
+  const su = SUTRAS.find(s => s.name === name);
+  if (!su) return;
+  const st = getStatusLabel(val, su.goal);
+  const badge = document.getElementById('badge-' + name);
+  if (badge) {
+    badge.className = 'badge ' + st.cls;
+    badge.textContent = st.label;
+  }
+}
+
+function saveRecord() {
+  const data = loadData();
+  const dateKey = recordSelectedDate || getTodayKey();
+  const rec = {};
+  SUTRAS.forEach(su => {
+    const input = document.getElementById('input-' + su.name);
+    const val = input ? Math.max(0, parseInt(input.value) || 0) : (recordInputValues[su.name] || 0);
+    rec[su.name] = val;
+    recordInputValues[su.name] = val;
+  });
+  data[dateKey] = rec;
+  saveData(data);
+
+  // Show success
+  document.getElementById('record-inputs').innerHTML = '';
+  document.getElementById('record-save-area').style.display = 'none';
+  document.getElementById('record-success').style.display = 'block';
+
+  // Summary title
+  const parts = dateKey.split('-');
+  const dy = parseInt(parts[0]), dm = parseInt(parts[1]), dd = parseInt(parts[2]);
+  const summary = document.getElementById('record-success-summary');
+  summary.innerHTML = '<div class="section-title" style="margin-bottom:12px">' + dy + '年' + dm + '月' + dd + '日 各經次數</div>';
+  SUTRAS.forEach(su => {
+    const c = rec[su.name];
+    const st = getStatusLabel(c, su.goal);
+    const row = document.createElement('div');
+    row.className = 'sutra-row';
+    row.innerHTML = `
+      <div class="sutra-name">${su.name}</div>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+        <span class="sutra-count num-display">${c}/${su.goal}</span>
+        <span class="badge ${st.cls}">${st.label}</span>
+      </div>`;
+    summary.appendChild(row);
+  });
+
+  showToast('記錄已儲存 ✓');
+}
+
+// ===== PROGRESS PAGE =====
+function renderProgress() {
+  const data = loadData();
+  const now = new Date();
+  const y = now.getFullYear(), m = now.getMonth() + 1;
+  const days = getDaysInMonth(y, m);
+
+  document.getElementById('progress-month-label').textContent = `${y}年${m}月`;
+
+  const list = document.getElementById('progress-list');
+  list.innerHTML = '';
+
+  SUTRAS.forEach((su, idx) => {
+    const monthGoal = su.goal * days;
+    const actual = getMonthSutraTotal(data, y, m, su.name);
+    const pct = monthGoal > 0 ? Math.min(actual / monthGoal, 1) : 0;
+    const pctDisplay = Math.round(pct * 100);
+
+    const item = document.createElement('div');
+    item.className = 'progress-item';
+    item.innerHTML = `
+      <div class="progress-item-header" onclick="toggleProgressDetail(${idx})">
+        <div class="progress-item-name">${su.name}</div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="progress-item-pct">${pctDisplay}%</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--fg-aux)" stroke-width="2" stroke-linecap="round" id="progress-chevron-${idx}"><polyline points="6 9 12 15 18 9"/></svg>
+        </div>
+      </div>
+      <div class="progress-item-sub">
+        <span class="aux-text num-display">${actual} / ${monthGoal} 遍</span>
+      </div>
+      <div class="progress-bar-wrap">
+        <div class="progress-bar-fill" style="width:${pctDisplay}%"></div>
+      </div>
+      <div class="progress-detail" id="progress-detail-${idx}">
+        <div class="aux-text" style="margin-bottom:8px">本月每日次數</div>
+        <div class="bar-chart" id="bar-chart-${idx}"></div>
+        <div style="display:flex;justify-content:space-between;margin-top:12px;">
+          <div><div class="aux-text">本月累計</div><div class="num-display" style="font-size:20px;color:var(--primary)">${actual}</div></div>
+          <div style="text-align:right;"><div class="aux-text">達標天數</div><div class="num-display" style="font-size:20px;color:var(--primary)">${getGoalDaysForSutra(data, y, m, su)}</div></div>
+        </div>
+      </div>`;
+    list.appendChild(item);
+
+    // Build bar chart
+    setTimeout(() => buildBarChart(idx, data, y, m, su, days), 0);
+  });
+}
+
+function getGoalDaysForSutra(data, y, m, su) {
+  let count = 0;
+  const days = getDaysInMonth(y, m);
+  for (let d = 1; d <= days; d++) {
+    const key = getDateKey(y, m, d);
+    const rec = data[key];
+    if (rec && (rec[su.name] || 0) >= su.goal) count++;
+  }
+  return count;
+}
+
+function buildBarChart(idx, data, y, m, su, days) {
+  const container = document.getElementById('bar-chart-' + idx);
+  if (!container) return;
+  container.innerHTML = '';
+  let maxVal = 0;
+  const vals = [];
+  for (let d = 1; d <= days; d++) {
+    const key = getDateKey(y, m, d);
+    const v = (data[key] && data[key][su.name]) || 0;
+    vals.push(v);
+    if (v > maxVal) maxVal = v;
+  }
+  if (maxVal === 0) maxVal = su.goal;
+  vals.forEach((v, i) => {
+    const col = document.createElement('div');
+    col.className = 'bar-col';
+    const heightPct = Math.round((v / maxVal) * 100);
+    const metGoal = v >= su.goal;
+    col.innerHTML = `<div class="bar-fill${metGoal ? ' goal-met' : ''}" style="height:${heightPct}%"></div>
+      <div class="bar-label">${i+1}</div>`;
+    container.appendChild(col);
+  });
+}
+
+function toggleProgressDetail(idx) {
+  const detail = document.getElementById('progress-detail-' + idx);
+  const chevron = document.getElementById('progress-chevron-' + idx);
+  if (!detail) return;
+  const isOpen = detail.classList.contains('open');
+  // Close all
+  document.querySelectorAll('.progress-detail').forEach(d => d.classList.remove('open'));
+  document.querySelectorAll('[id^="progress-chevron-"]').forEach(c => c.style.transform = '');
+  if (!isOpen) {
+    detail.classList.add('open');
+    if (chevron) chevron.style.transform = 'rotate(180deg)';
+  }
+}
+
+// ===== CALENDAR PAGE =====
+function renderCalendar() {
+  const now = new Date();
+  if (calViewYear === undefined) { calViewYear = now.getFullYear(); calViewMonth = now.getMonth() + 1; }
+  buildCalendar();
+}
+function calPrevMonth() {
+  calViewMonth--;
+  if (calViewMonth < 1) { calViewMonth = 12; calViewYear--; }
+  buildCalendar();
+}
+function calNextMonth() {
+  calViewMonth++;
+  if (calViewMonth > 12) { calViewMonth = 1; calViewYear++; }
+  buildCalendar();
+}
+function buildCalendar() {
+  const data = loadData();
+  const y = calViewYear, m = calViewMonth;
+  document.getElementById('cal-month-label').textContent = `${y}年${m}月`;
+
+  // Header
+  const header = document.getElementById('cal-header');
+  header.innerHTML = '';
+  WEEK_DAYS.forEach(d => {
+    const cell = document.createElement('div');
+    cell.className = 'cal-header-cell';
+    cell.textContent = d;
+    header.appendChild(cell);
+  });
+
+  // Body
+  const body = document.getElementById('cal-body');
+  body.innerHTML = '';
+  const firstDay = new Date(y, m - 1, 1).getDay();
+  const days = getDaysInMonth(y, m);
+  const today = new Date();
+  const todayStr = getTodayKey();
+
+  // Prev month filler
+  const prevDays = getDaysInMonth(y, m === 1 ? 12 : m - 1, m === 1 ? y - 1 : y);
+  for (let i = 0; i < firstDay; i++) {
+    const cell = document.createElement('div');
+    cell.className = 'cal-cell other-month';
+    cell.innerHTML = `<span class="cal-date-num">${prevDays - firstDay + 1 + i}</span>`;
+    body.appendChild(cell);
+  }
+
+  for (let d = 1; d <= days; d++) {
+    const dateKey = getDateKey(y, m, d);
+    const status = getDayStatus(data, dateKey);
+    const isToday = dateKey === todayStr;
+    const cell = document.createElement('div');
+    cell.className = 'cal-cell' + (isToday ? ' today' : '');
+    cell.onclick = () => showCalDetail(dateKey, d);
+
+    let dotHtml = '';
+    if (status === 'full') dotHtml = '<div class="cal-dot"></div>';
+    else if (status === 'partial') dotHtml = '<div class="cal-dot partial"></div>';
+
+    cell.innerHTML = `<span class="cal-date-num">${d}</span>${dotHtml}`;
+    body.appendChild(cell);
+  }
+
+  // Next month filler
+  const total = firstDay + days;
+  const remaining = total % 7 === 0 ? 0 : 7 - (total % 7);
+  for (let i = 1; i <= remaining; i++) {
+    const cell = document.createElement('div');
+    cell.className = 'cal-cell other-month';
+    cell.innerHTML = `<span class="cal-date-num">${i}</span>`;
+    body.appendChild(cell);
+  }
+
+  // Hide detail
+  document.getElementById('cal-detail').style.display = 'none';
+}
+
+function showCalDetail(dateKey, day) {
+  calDetailDateKey = dateKey;
+  const data = loadData();
+  const rec = data[dateKey] || {};
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const days = ['日','一','二','三','四','五','六'];
+  const dow = new Date(y, m-1, d).getDay();
+
+  document.getElementById('cal-detail-date').textContent = `${y}年${m}月${d}日 星期${days[dow]}`;
+
+  const content = document.getElementById('cal-detail-content');
+  content.innerHTML = '';
+  SUTRAS.forEach(su => {
+    const c = rec[su.name] || 0;
+    const st = getStatusLabel(c, su.goal);
+    const row = document.createElement('div');
+    row.className = 'sutra-row';
+    row.innerHTML = `
+      <div class="sutra-name">${su.name}</div>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+        <span class="sutra-count num-display">${c}/${su.goal}</span>
+        <span class="badge ${st.cls}">${st.label}</span>
+      </div>`;
+    content.appendChild(row);
+  });
+
+  const detail = document.getElementById('cal-detail');
+  detail.style.display = 'block';
+
+  // Highlight selected
+  document.querySelectorAll('.cal-cell').forEach(c => c.classList.remove('selected'));
+  // Scroll to detail
+  setTimeout(() => detail.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 100);
+}
+
+function editCalDate() {
+  if (!calDetailDateKey) return;
+  switchTab('record');
+  renderRecord(calDetailDateKey);
+}
+
+// ===== SUMMARY PAGE =====
+function renderSummary() {
+  const now = new Date();
+  if (sumViewYear === undefined) { sumViewYear = now.getFullYear(); sumViewMonth = now.getMonth() + 1; }
+  buildSummary();
+}
+function sumPrevMonth() {
+  sumViewMonth--;
+  if (sumViewMonth < 1) { sumViewMonth = 12; sumViewYear--; }
+  buildSummary();
+}
+function sumNextMonth() {
+  sumViewMonth++;
+  if (sumViewMonth > 12) { sumViewMonth = 1; sumViewYear++; }
+  buildSummary();
+}
+function buildSummary() {
+  var data = loadData();
+  var y = sumViewYear, m = sumViewMonth;
+  document.getElementById('sum-month-label').textContent = y + '年' + m + '月';
+
+  var actual = getMonthActual(data, y, m);
+  var goal = getMonthGoal(y, m);
+  var pct = goal > 0 ? actual / goal : 0;
+
+  document.getElementById('sum-total').textContent = actual;
+  document.getElementById('sum-total-goal').textContent = '目標 ' + goal + ' 次';
+
+  setRing(
+    document.getElementById('sum-ring-fill'),
+    document.getElementById('sum-ring-pct'),
+    pct, 345.58
+  );
+
+  document.getElementById('sum-streak').textContent = getStreak(data);
+  document.getElementById('sum-goal-days').textContent = getGoalDays(data, y, m);
+  document.getElementById('sum-best-sutra').textContent = getBestSutra(data, y, m);
+
+  buildRedemption(data, y, m);
+  renderQuoteBlock('sum-quote-block');
+  buildHistory(data);
+}
+
+// ===== REDEMPTION SECTION (v5 table) =====
+function buildRedemption(data, y, m) {
+  var container = document.getElementById('redemption-section');
+  if (!container) return;
+  container.innerHTML = '';
+
+  // Per-sutra monthly totals
+  var rows = [];
+  var totalYuanqin = 0, totalZhuzhu = 0, monthGrandTotal = 0;
+  for (var i = 0; i < REDEMPTION.length; i++) {
+    var rule = REDEMPTION[i];
+    var mt = getMonthSutraTotal(data, y, m, rule.name);
+    var yq = Math.floor(mt / rule.yuanqin);
+    var zz = Math.floor(mt / rule.zhuzhu);
+    monthGrandTotal += mt;
+    totalYuanqin += yq;
+    totalZhuzhu  += zz;
+    rows.push({ name: rule.name, yq: yq, zz: zz });
+  }
+
+  // All-time totals
+  var allYq = 0, allZz = 0;
+  for (var j = 0; j < REDEMPTION.length; j++) {
+    var r = REDEMPTION[j];
+    var at = getAllTimeSutraTotal(data, r.name);
+    allYq += Math.floor(at / r.yuanqin);
+    allZz += Math.floor(at / r.zhuzhu);
+  }
+
+  // Card wrapper
+  var card = document.createElement('div');
+  card.className = 'redemption-card';
+  // Remove default padding so table fills edge-to-edge
+  card.style.padding = '0';
+  card.style.overflow = 'hidden';
+
+  // Title bar (inside card, with padding)
+  var titleWrap = document.createElement('div');
+  titleWrap.style.cssText = 'padding:14px 16px 4px;';
+  var titleDiv = document.createElement('div');
+  titleDiv.className = 'redemption-title';
+  titleDiv.style.marginBottom = '2px';
+  titleDiv.textContent = '\u529f\u5fb7\u63db\u7b97';
+  var subLine = document.createElement('div');
+  subLine.className = 'redemption-sub-text';
+  subLine.style.marginBottom = '10px';
+  subLine.textContent = '\u672c\u6708\u7d2f\u8a08\u8aa6\u7d93 ' + monthGrandTotal + ' \u904d\uff0c\u53ef\u8d85\u5ea6\u4f30\u7b97';
+  titleWrap.appendChild(titleDiv);
+  titleWrap.appendChild(subLine);
+  card.appendChild(titleWrap);
+
+  // Table
+  var table = document.createElement('table');
+  table.className = 'redemption-table';
+
+  // Header
+  var thead = document.createElement('thead');
+  thead.innerHTML =
+    '<tr>' +
+      '<th>\u7d93\u66f8\u540d\u7a31</th>' +
+      '<th>\u51a4\u89aa\uff0f\u4f4d</th>' +
+      '<th>\u50b5\u4e3b\uff0f\u4f4d</th>' +
+    '</tr>';
+  table.appendChild(thead);
+
+  // Body rows
+  var tbody = document.createElement('tbody');
+  for (var k = 0; k < rows.length; k++) {
+    var tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td>' + rows[k].name + '</td>' +
+      '<td class="num-cell">' + rows[k].yq + '</td>' +
+      '<td class="num-cell">' + rows[k].zz + '</td>';
+    tbody.appendChild(tr);
+  }
+
+  // Total row
+  var totalTr = document.createElement('tr');
+  totalTr.className = 'total-row';
+  totalTr.innerHTML =
+    '<td>\u672c\u6708\u5408\u8a08</td>' +
+    '<td class="num-cell">' + totalYuanqin + '</td>' +
+    '<td class="num-cell">' + totalZhuzhu + '</td>';
+  tbody.appendChild(totalTr);
+
+  table.appendChild(tbody);
+  card.appendChild(table);
+
+  // History line
+  if (allYq > 0 || allZz > 0) {
+    var histWrap = document.createElement('div');
+    histWrap.style.padding = '0 16px 12px';
+    var histLine = document.createElement('div');
+    histLine.className = 'redemption-history-text';
+    histLine.textContent = '\u6b77\u53f2\u7d2f\u7a4d\uff1a\u51a4\u89aa ' + allYq + ' \u4f4d\u3001\u50b5\u4e3b ' + allZz + ' \u4f4d';
+    histWrap.appendChild(histLine);
+    card.appendChild(histWrap);
+  }
+
+  container.appendChild(card);
+}
+
+function getAllTimeSutraTotal(data, sutraName) {
+  var total = 0;
+  var keys = Object.keys(data);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (/^\d{4}-\d{2}-\d{2}$/.test(k) && data[k]) {
+      total += (data[k][sutraName] || 0);
+    }
+  }
+  return total;
+}
+
+// ===== HISTORY SECTION =====
+function buildHistory(data) {
+  var container = document.getElementById('history-list');
+  if (!container) return;
+  container.innerHTML = '';
+
+  // Collect all YYYY-MM keys from data
+  var monthSet = {};
+  var keys = Object.keys(data);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    // Validate format YYYY-MM-DD
+    if (/^\d{4}-\d{2}-\d{2}$/.test(k)) {
+      var ym = k.substring(0, 7); // YYYY-MM
+      monthSet[ym] = true;
+    }
+  }
+
+  var months = Object.keys(monthSet).sort().reverse(); // descending
+
+  if (months.length === 0) {
+    container.innerHTML = '<div class="history-empty">尚無歷史記錄</div>';
+    return;
+  }
+
+  for (var j = 0; j < months.length; j++) {
+    var ym = months[j];
+    var parts = ym.split('-');
+    var hy = parseInt(parts[0], 10);
+    var hm = parseInt(parts[1], 10);
+
+    var card = document.createElement('div');
+    card.className = 'history-month-card';
+
+    var titleDiv = document.createElement('div');
+    titleDiv.className = 'history-month-title';
+    titleDiv.textContent = hy + '年 ' + String(hm).padStart(2, '0') + '月';
+    card.appendChild(titleDiv);
+
+    for (var s = 0; s < SUTRAS.length; s++) {
+      var su = SUTRAS[s];
+      var total = getMonthSutraTotal(data, hy, hm, su.name);
+      var row = document.createElement('div');
+      row.className = 'history-sutra-row';
+      row.innerHTML = '<span class="history-sutra-name">' + su.name + '</span>' +
+        '<span class="history-sutra-count">' + total + ' 遍</span>';
+      card.appendChild(row);
+    }
+
+    container.appendChild(card);
+  }
+}
+
+// ===== Toast =====
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2500);
+}
+
+// ===== Data Migration =====
+function migrateOldSutraName() {
+  if (!_storageOk) return;
+  try {
+    var raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    var data = JSON.parse(raw);
+    var changed = false;
+    var keys = Object.keys(data);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (/^\d{4}-\d{2}-\d{2}$/.test(k) && data[k]) {
+        if (data[k][OLD_SUTRA_NAME] !== undefined) {
+          // Merge: add old value to new key (in case new key already has data)
+          data[k][NEW_SUTRA_NAME] = (data[k][NEW_SUTRA_NAME] || 0) + data[k][OLD_SUTRA_NAME];
+          delete data[k][OLD_SUTRA_NAME];
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    }
+  } catch(e) {}
+}
+
+// ===== Init =====
+function init() {
+  const now = new Date();
+  calViewYear = now.getFullYear();
+  calViewMonth = now.getMonth() + 1;
+  sumViewYear = now.getFullYear();
+  sumViewMonth = now.getMonth() + 1;
+  recordSelectedDate = getTodayKey();
+
+  // Migrate old sutra name data
+  migrateOldSutraName();
+
+  // Init record inputs from today's data
+  const data = loadData();
+  const todayKey = getTodayKey();
+  const rec = data[todayKey] || {};
+  SUTRAS.forEach(su => {
+    recordInputValues[su.name] = rec[su.name] || 0;
+  });
+
+  // Set date picker default
+  const picker = document.getElementById('record-date-picker');
+  if (picker) picker.value = todayKey;
+
+  renderHome();
+}
+
+init();
+</script>
+
+
+</body></html>
